@@ -38,6 +38,8 @@ async def target(inputs: dict):
     config["configurable"]["compression_model_max_tokens"] = 10000
     config["configurable"]["final_report_model"] = "openai:gpt-4.1"
     config["configurable"]["final_report_model_max_tokens"] = 10000
+    config["configurable"]["supervisor_model"] = "openai:gpt-4.1"
+    config["configurable"]["supervisor_model_max_tokens"] = 10000
     # NOTE: We do not use MCP tools to stay consistent
     await graph.ainvoke(
         {"messages": [{"role": "user", "content": inputs["messages"][0]["content"]}]},

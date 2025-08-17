@@ -64,3 +64,11 @@ All settings configurable via:
 - Direct configuration modification
 
 Key settings include model selection, search API choice, concurrency limits, and MCP server configurations.
+
+### Model Configuration
+Open Deep Research now supports separate model configurations for different tasks:
+- **Summarization Model** - For summarizing search results
+- **Research Model** - For conducting research tasks
+- **Compression Model** - For compressing research findings
+- **Final Report Model** - For writing the final comprehensive report
+- **Supervisor Model** - For strategic planning and task delegation (new)

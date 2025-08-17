@@ -28,6 +28,8 @@ compression_model = "openai:gpt-4.1"
 compression_model_max_tokens = 10000
 final_report_model = "openai:gpt-4.1"
 final_report_model_max_tokens = 10000
+supervisor_model = "openai:gpt-4.1"
+supervisor_model_max_tokens = 10000
 
 async def target(
     inputs: dict,
@@ -53,6 +55,8 @@ async def target(
     config["configurable"]["compression_model_max_tokens"] = compression_model_max_tokens
     config["configurable"]["final_report_model"] = final_report_model
     config["configurable"]["final_report_model_max_tokens"] = final_report_model_max_tokens
+    config["configurable"]["supervisor_model"] = supervisor_model
+    config["configurable"]["supervisor_model_max_tokens"] = supervisor_model_max_tokens
     # NOTE: We do not use MCP tools to stay consistent
     final_state = await graph.ainvoke(
         {"messages": [{"role": "user", "content": inputs["messages"][0]["content"]}]},

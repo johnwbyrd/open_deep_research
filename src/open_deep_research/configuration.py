@@ -210,6 +210,26 @@ class Configuration(BaseModel):
             }
         }
     )
+    supervisor_model: str = Field(
+        default="openai:gpt-4.1",
+        metadata={
+            "x_oap_ui_config": {
+                "type": "text",
+                "default": "openai:gpt-4.1",
+                "description": "Model for the research supervisor. NOTE: Make sure your Supervisor Model supports the selected search API."
+            }
+        }
+    )
+    supervisor_model_max_tokens: int = Field(
+        default=10000,
+        metadata={
+            "x_oap_ui_config": {
+                "type": "number",
+                "default": 10000,
+                "description": "Maximum output tokens for supervisor model"
+            }
+        }
+    )
     # MCP server configuration
     mcp_config: Optional[MCPConfig] = Field(
         default=None,

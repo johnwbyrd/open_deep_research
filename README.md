@@ -65,6 +65,7 @@ Open Deep Research supports a wide range of LLM providers via the [init_chat_mod
 - **Research** (default: `openai:gpt-4.1`): Power the search agent
 - **Compression** (default: `openai:gpt-4.1`): Compresses research findings
 - **Final Report Model** (default: `openai:gpt-4.1`): Write the final report
+- **Supervisor Model** (default: `openai:gpt-4.1`): Handles strategic planning and task delegation
 
 > Note: the selected model will need to support [structured outputs](https://python.langchain.com/docs/integrations/chat/) and [tool calling](https://python.langchain.com/docs/how_to/tool_calling/).
 
