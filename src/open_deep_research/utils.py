@@ -28,6 +28,7 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.config import get_store
 from mcp import McpError
 from tavily import AsyncTavilyClient
+from exa_py import Exa
 
 from open_deep_research.configuration import Configuration, SearchAPI
 from open_deep_research.prompts import summarize_webpage_prompt
@@ -211,6 +212,177 @@ async def summarize_webpage(model: BaseChatModel, webpage_content: str) -> str:
         # Other errors during summarization - log and return original content
         logging.warning(f"Summarization failed with error: {str(e)}, returning original content")
         return webpage_content
+
+##########################
+# Exa Search Tool Utils
+##########################
+EXA_SEARCH_DESCRIPTION = (
+    "A neural search engine optimized for finding high-quality, relevant web content. "
+    "Useful for research and finding authoritative sources on any topic."
+)
+
+@tool(description=EXA_SEARCH_DESCRIPTION)
+async def exa_search(
+    queries: List[str],
+    max_results: Annotated[int, InjectedToolArg] = 5,
+    config: RunnableConfig = None
+) -> str:
+    """Fetch and summarize search results from Exa search API.
+
+    Args:
+        queries: List of search queries to execute
+        max_results: Maximum number of results to return per query
+        config: Runtime configuration for API keys and model settings
+
+    Returns:
+        Formatted string containing summarized search results
+    """
+    # Step 1: Execute search queries asynchronously
+    search_results = await exa_search_async(
+        queries,
+        max_results=max_results,
+        include_content=True,
+        config=config
+    )
+    
+    # Step 2: Deduplicate results by URL to avoid processing the same content multiple times
+    unique_results = {}
+    for response in search_results:
+        for result in response.results:
+            url = result.url
+            if url not in unique_results:
+                # Exa search_and_contents returns full content in 'text' field
+                # Use the excerpt/summary as 'content' and full text as 'raw_content'
+                text_content = getattr(result, 'text', '') or ''
+                unique_results[url] = {
+                    "title": result.title,
+                    "url": result.url,
+                    "content": text_content[:500] + "..." if len(text_content) > 500 else text_content,  # Short excerpt
+                    "raw_content": text_content,  # Full content for summarization
+                    "query": response.query
+                }
+    
+    # Step 3: Set up the summarization model with configuration
+    configurable = Configuration.from_runnable_config(config)
+    
+    # Character limit to stay within model token limits (configurable)
+    max_char_to_include = configurable.max_content_length
+    
+    # Initialize summarization model with retry logic
+    model_api_key = get_api_key_for_model(configurable.summarization_model, config)
+    summarization_model = init_chat_model(
+        model=configurable.summarization_model,
+        max_tokens=configurable.summarization_model_max_tokens,
+        api_key=model_api_key,
+        tags=["langsmith:nostream"]
+    ).with_structured_output(Summary).with_retry(
+        stop_after_attempt=configurable.max_structured_output_retries
+    )
+    
+    # Step 4: Create summarization tasks (skip empty content)
+    async def noop():
+        """No-op function for results without raw content."""
+        return None
+    
+    summarization_tasks = [
+        noop() if not result.get("raw_content") 
+        else summarize_webpage(
+            summarization_model, 
+            result['raw_content'][:max_char_to_include]
+        )
+        for result in unique_results.values()
+    ]
+    
+    # Step 5: Execute all summarization tasks in parallel
+    summaries = await asyncio.gather(*summarization_tasks)
+    
+    # Step 6: Combine results with their summaries
+    summarized_results = {
+        url: {
+            'title': result['title'], 
+            'content': result['content'] if summary is None else summary
+        }
+        for url, result, summary in zip(
+            unique_results.keys(), 
+            unique_results.values(), 
+            summaries
+        )
+    }
+    
+    # Step 7: Format the final output
+    if not summarized_results:
+        return "No valid search results found. Please try different search queries or use a different search API."
+    
+    formatted_output = "Search results: \n\n"
+    for i, (url, result) in enumerate(summarized_results.items()):
+        formatted_output += f"\n\n--- SOURCE {i+1}: {result['title']} ---\n"
+        formatted_output += f"URL: {url}\n\n"
+        formatted_output += f"SUMMARY:\n{result['content']}\n\n"
+        formatted_output += "\n\n" + "-" * 80 + "\n"
+    
+    return formatted_output
+
+async def exa_search_async(
+    search_queries, 
+    max_results: int = 5, 
+    include_content: bool = True, 
+    config: RunnableConfig = None
+):
+    """Execute multiple Exa search queries asynchronously with full content.
+    
+    Args:
+        search_queries: List of search query strings to execute
+        max_results: Maximum number of results per query
+        include_content: Whether to include full webpage content
+        config: Runtime configuration for API key access
+        
+    Returns:
+        List of search result objects from Exa API with query metadata and full content
+    """
+    # Initialize the Exa client with API key from config
+    exa_client = Exa(api_key=get_exa_api_key(config))
+    
+    # Create search tasks for parallel execution
+    search_tasks = []
+    for query in search_queries:
+        # Create a coroutine that includes the query in the result
+        async def search_with_query(q=query):
+            # Execute search synchronously (Exa client doesn't have async methods)
+            import asyncio
+            loop = asyncio.get_event_loop()
+            
+            if include_content:
+                # Use search_and_contents to get both search results and full webpage content
+                result = await loop.run_in_executor(
+                    None, 
+                    lambda: exa_client.search_and_contents(
+                        q,
+                        num_results=max_results,
+                        use_autoprompt=True,  # Enable Exa's query enhancement
+                        type="neural"  # Use neural search for better semantic matching
+                    )
+                )
+            else:
+                # Use regular search for just metadata
+                result = await loop.run_in_executor(
+                    None, 
+                    lambda: exa_client.search(
+                        q,
+                        num_results=max_results,
+                        use_autoprompt=True,
+                        type="neural"
+                    )
+                )
+            
+            # Add query metadata to result
+            result.query = q
+            return result
+        
+        search_tasks.append(search_with_query())
+    
+    # Execute all search queries in parallel and return results
+    search_results = await asyncio.gather(*search_tasks)
+    return search_results
 
 ##########################
 # Reflection Tool Utils
@@ -559,6 +731,16 @@ async def get_search_tool(search_api: SearchAPI):
         }
         return [search_tool]
         
+    elif search_api == SearchAPI.EXA:
+        # Configure Exa search tool with metadata
+        search_tool = exa_search
+        search_tool.metadata = {
+            **(search_tool.metadata or {}), 
+            "type": "search", 
+            "name": "web_search"
+        }
+        return [search_tool]
+        
     elif search_api == SearchAPI.NONE:
         # No search functionality configured
         return []
@@ -875,7 +1057,7 @@ def get_today_str() -> str:
     Returns:
         Human-readable date string in format like 'Mon Jan 15, 2024'
     """
-    now = datetime.datetime.now()
+    now = datetime.now()
     return f"{now:%a} {now:%b} {now.day}, {now:%Y}"
 
 def get_config_value(value):
@@ -923,3 +1105,14 @@ def get_tavily_api_key(config: RunnableConfig):
         return api_keys.get("TAVILY_API_KEY")
     else:
         return os.getenv("TAVILY_API_KEY")
+
+def get_exa_api_key(config: RunnableConfig):
+    """Get Exa API key from environment or config."""
+    should_get_from_config = os.getenv("GET_API_KEYS_FROM_CONFIG", "false")
+    if should_get_from_config.lower() == "true":
+        api_keys = config.get("configurable", {}).get("apiKeys", {})
+        if not api_keys:
+            return None
+        return api_keys.get("EXA_API_KEY")
+    else:
+        return os.getenv("EXA_API_KEY")
